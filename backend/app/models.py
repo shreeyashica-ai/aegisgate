@@ -108,3 +108,27 @@ class CanaryRecord(BaseModel):
     hit_count: int
     last_triggered_at: Optional[str] = None
     created_at: str
+
+
+class AuditEntryRecord(BaseModel):
+    id: int
+    decision_id: int
+    timestamp: str
+    session_id: str
+    role: str
+    tool: str
+    target: str
+    decision: str
+    risk_score: float
+    trifecta: bool
+    canary_alert: bool
+    reasons: list[str]
+    prev_hash: str
+    entry_hash: str
+
+
+class AuditVerifyResponse(BaseModel):
+    valid: bool
+    total_entries: int
+    broken_at_id: Optional[int] = None
+    message: str

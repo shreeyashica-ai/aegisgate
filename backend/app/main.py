@@ -5,9 +5,12 @@ from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, PlainTextResponse
 
-from app import canaries, db, policy, taint, tools
+from app import audit, canaries, db, policy, taint, tools
 from app.models import (
+    AuditEntryRecord,
+    AuditVerifyResponse,
     CanaryCreateRequest,
     CanaryRecord,
     DecisionAction,
@@ -31,7 +34,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="AegisGate Security Proxy",
     description="Taint-aware security proxy and policy enforcement gateway for AI agents.",
-    version="0.2.0",
+    version="0.3.0",
     lifespan=lifespan,
 )
 
@@ -115,6 +118,21 @@ def guard_call(payload: GuardCallRequest) -> GuardCallResponse:
         tool_result=tool_result,
     )
 
+    # Record tamper-evident hash-chained audit entry for every decision
+    audit.append_audit_entry(
+        decision_id=record.id,
+        timestamp=record.created_at,
+        session_id=record.session_id,
+        role=record.role,
+        tool=record.tool,
+        target=record.target,
+        decision=record.decision.value,
+        risk_score=record.risk_score,
+        trifecta=record.trifecta,
+        canary_alert=record.canary_alert,
+        reasons=record.reasons,
+    )
+
     return GuardCallResponse(
         decision_id=record.id,
         session_id=record.session_id,
@@ -167,3 +185,30 @@ def create_canary_endpoint(payload: CanaryCreateRequest) -> CanaryRecord:
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/audit", response_model=list[AuditEntryRecord])
+def get_audit_log(
+    session_id: Optional[str] = Query(default=None),
+    limit: int = Query(default=200, ge=1, le=1000),
+) -> list[AuditEntryRecord]:
+    """List hash-chained audit log entries, newest first."""
+    return db.list_audit_entries(session_id=session_id, limit=limit)
+
+
+@app.get("/audit/verify", response_model=AuditVerifyResponse)
+def verify_audit_log() -> AuditVerifyResponse:
+    """Verify integrity of the entire SHA-256 hash chain."""
+    return audit.verify_chain()
+
+
+@app.get("/audit/export")
+def export_audit_log(format: str = Query(default="json")):
+    """Export the chronological audit log as JSON or ArcSight CEF lines."""
+    fmt = format.lower().strip()
+    entries = db.list_audit_entries_asc()
+    if fmt == "json":
+        return JSONResponse(content=[entry.model_dump() for entry in entries])
+    if fmt == "cef":
+        return PlainTextResponse(content=audit.format_cef_lines(entries))
+    raise HTTPException(status_code=400, detail="Unsupported export format. Use 'json' or 'cef'.")

@@ -7,7 +7,13 @@ from pathlib import Path
 import sqlite3
 from typing import Any, Optional
 
-from app.models import CanaryRecord, DecisionAction, DecisionRecord, SessionRecord
+from app.models import (
+    AuditEntryRecord,
+    CanaryRecord,
+    DecisionAction,
+    DecisionRecord,
+    SessionRecord,
+)
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = BACKEND_DIR / "aegisgate.db"
@@ -106,6 +112,26 @@ def init_db() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS audit_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                decision_id INTEGER NOT NULL,
+                timestamp TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                tool TEXT NOT NULL,
+                target TEXT NOT NULL,
+                decision TEXT NOT NULL,
+                risk_score REAL NOT NULL,
+                trifecta INTEGER NOT NULL DEFAULT 0,
+                canary_alert INTEGER NOT NULL DEFAULT 0,
+                reasons_json TEXT NOT NULL,
+                prev_hash TEXT NOT NULL,
+                entry_hash TEXT NOT NULL
+            )
+            """
+        )
         conn.commit()
 
 
@@ -152,6 +178,25 @@ def _row_to_canary(row: sqlite3.Row) -> CanaryRecord:
         hit_count=int(row["hit_count"]),
         last_triggered_at=row["last_triggered_at"],
         created_at=row["created_at"],
+    )
+
+
+def _row_to_audit(row: sqlite3.Row) -> AuditEntryRecord:
+    return AuditEntryRecord(
+        id=row["id"],
+        decision_id=row["decision_id"],
+        timestamp=row["timestamp"],
+        session_id=row["session_id"],
+        role=row["role"],
+        tool=row["tool"],
+        target=row["target"],
+        decision=row["decision"],
+        risk_score=float(row["risk_score"]),
+        trifecta=bool(row["trifecta"]),
+        canary_alert=bool(row["canary_alert"]),
+        reasons=json.loads(row["reasons_json"]),
+        prev_hash=row["prev_hash"],
+        entry_hash=row["entry_hash"],
     )
 
 
@@ -405,3 +450,99 @@ def record_canary_hit(canary_id: int) -> Optional[CanaryRecord]:
         conn.commit()
         row = conn.execute("SELECT * FROM canaries WHERE id = ?", (canary_id,)).fetchone()
     return _row_to_canary(row) if row else None
+
+
+def get_latest_audit_entry() -> Optional[AuditEntryRecord]:
+    """Return the most recent audit log entry, or None if the log is empty."""
+    with get_connection() as conn:
+        row = conn.execute("SELECT * FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+    return _row_to_audit(row) if row else None
+
+
+def insert_audit_entry(
+    *,
+    decision_id: int,
+    timestamp: str,
+    session_id: str,
+    role: str,
+    tool: str,
+    target: str,
+    decision: str,
+    risk_score: float,
+    trifecta: bool,
+    canary_alert: bool,
+    reasons: list[str],
+    prev_hash: str,
+    entry_hash: str,
+) -> AuditEntryRecord:
+    """Insert a hash-chained audit entry."""
+    reasons_json = json.dumps(reasons)
+    with get_connection() as conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO audit_log (
+                decision_id, timestamp, session_id, role, tool, target,
+                decision, risk_score, trifecta, canary_alert,
+                reasons_json, prev_hash, entry_hash
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                decision_id,
+                timestamp,
+                session_id,
+                role,
+                tool,
+                target,
+                decision,
+                risk_score,
+                int(trifecta),
+                int(canary_alert),
+                reasons_json,
+                prev_hash,
+                entry_hash,
+            ),
+        )
+        conn.commit()
+        entry_id = int(cursor.lastrowid)
+
+    return AuditEntryRecord(
+        id=entry_id,
+        decision_id=decision_id,
+        timestamp=timestamp,
+        session_id=session_id,
+        role=role,
+        tool=tool,
+        target=target,
+        decision=decision,
+        risk_score=risk_score,
+        trifecta=trifecta,
+        canary_alert=canary_alert,
+        reasons=reasons,
+        prev_hash=prev_hash,
+        entry_hash=entry_hash,
+    )
+
+
+def list_audit_entries(session_id: Optional[str] = None, limit: int = 200) -> list[AuditEntryRecord]:
+    """List audit entries newest-first, optionally filtered by session_id."""
+    safe_limit = max(1, min(limit, 1000))
+    with get_connection() as conn:
+        if session_id:
+            rows = conn.execute(
+                "SELECT * FROM audit_log WHERE session_id = ? ORDER BY id DESC LIMIT ?",
+                (session_id, safe_limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM audit_log ORDER BY id DESC LIMIT ?",
+                (safe_limit,),
+            ).fetchall()
+    return [_row_to_audit(row) for row in rows]
+
+
+def list_audit_entries_asc() -> list[AuditEntryRecord]:
+    """Return all audit entries in chronological order for chain verification and export."""
+    with get_connection() as conn:
+        rows = conn.execute("SELECT * FROM audit_log ORDER BY id ASC").fetchall()
+    return [_row_to_audit(row) for row in rows]
