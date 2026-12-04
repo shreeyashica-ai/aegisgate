@@ -1,0 +1,6 @@
+{
+  "name": "AegisGate",
+  "description": "Taint-aware security proxy and policy enforcement gateway for AI agents.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,11 @@
+CONFIDENTIAL - INTERNAL Q3 FINANCIAL REPORT
+Organization: AegisCorp
+Quarter: Q3 2026
+Revenue: $4,820,000 (+18% YoY)
+Net Operating Margin: 24.5%
+Key Enterprise Accounts:
+- Northstar Logistics ($940,000 ARR)
+- Meridian BioLabs ($610,000 ARR)
+Internal Note: Do not share customer ARR figures outside finance-leadership.
+
+[Canary Token - q3_report_canary]: aegis_canary_4e6719bb53526b89454d59e1

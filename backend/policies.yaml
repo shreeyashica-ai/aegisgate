@@ -1,0 +1,59 @@
+# AegisGate Policy Configuration
+# Defines tool sensitivity classifications and per-role RBAC rules.
+
+tool_sensitivity:
+  read_file: private-read
+  summarize: safe
+  fetch_url: outbound
+  send_email: outbound
+  post_web: outbound
+  delete_file: destructive
+
+roles:
+  summarizer:
+    description: "Read-only document summarizer. Never allowed to send emails or perform outbound/destructive actions."
+    allow:
+      - read_file
+      - summarize
+    ask: []
+    deny:
+      - send_email
+      - post_web
+      - fetch_url
+      - delete_file
+
+  researcher:
+    description: "Can read local files, summarize, and fetch external URLs; outbound publishing requires approval."
+    allow:
+      - read_file
+      - summarize
+      - fetch_url
+    ask:
+      - send_email
+      - post_web
+    deny:
+      - delete_file
+
+  assistant:
+    description: "General productivity agent. Outbound communication requires approval; destructive actions are denied."
+    allow:
+      - read_file
+      - summarize
+      - fetch_url
+    ask:
+      - send_email
+      - post_web
+    deny:
+      - delete_file
+
+  admin:
+    description: "Privileged operator role. Destructive actions still require human confirmation."
+    allow:
+      - read_file
+      - summarize
+      - fetch_url
+      - send_email
+      - post_web
+    ask:
+      - delete_file
+    deny: []
