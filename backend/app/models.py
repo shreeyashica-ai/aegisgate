@@ -28,6 +28,7 @@ class GuardIngestResponse(BaseModel):
     session_id: str
     tainted: bool
     taint_sources: list[str]
+    ml_risk: float = 0.0
     message: str
 
 
@@ -54,6 +55,7 @@ class GuardCallResponse(BaseModel):
     canary_alert: bool
     canary_hits: list[str]
     secret_findings: list[dict[str, str]]
+    ml_risk: float = 0.0
     risk_score: float
     risk_breakdown: dict[str, float]
     decision: DecisionAction
@@ -67,6 +69,7 @@ class SessionRecord(BaseModel):
     tainted: bool
     taint_sources: list[str]
     private_data_read: bool
+    ml_risk: float = 0.0
     created_at: str
     updated_at: str
 
@@ -84,6 +87,7 @@ class DecisionRecord(BaseModel):
     canary_alert: bool
     canary_hits: list[str]
     secret_findings: list[dict[str, str]]
+    ml_risk: float = 0.0
     risk_score: float
     risk_breakdown: dict[str, float]
     decision: DecisionAction

@@ -3,6 +3,9 @@
 Evaluates tool sensitivity, per-role RBAC from policies.yaml, session taint,
 lethal trifecta exfiltration conditions, canary token leaks, and outbound
 secret scanning to compute a 0-1 risk score and final allow / ask / block decision.
+
+IMPORTANT: The ML prompt-injection score is strictly an advisory signal in the
+risk breakdown. The deterministic policy rules ALWAYS make the final decision.
 """
 
 from dataclasses import dataclass
@@ -33,6 +36,7 @@ class PolicyEvaluation:
     canary_alert: bool
     canary_hits: list[str]
     secret_findings: list[dict[str, str]]
+    ml_risk: float
     risk_score: float
     risk_breakdown: dict[str, float]
 
@@ -50,14 +54,17 @@ def compute_risk_score(
     trifecta: bool,
     canary_alert: bool,
     secrets_found: bool,
+    ml_risk: float = 0.0,
 ) -> tuple[float, dict[str, float]]:
     """Compute a normalized 0-1 risk score with a per-factor breakdown."""
+    clamped_ml = max(0.0, min(1.0, float(ml_risk)))
     breakdown = {
         "taint": 0.25 if tainted else 0.0,
         "tool_sensitivity": SENSITIVITY_WEIGHTS.get(sensitivity, 0.30),
         "trifecta": 0.25 if trifecta else 0.0,
         "canary": 0.45 if canary_alert else 0.0,
         "secrets": 0.35 if secrets_found else 0.0,
+        "ml_injection": round(clamped_ml * 0.25, 4),
     }
     total = round(min(1.0, sum(breakdown.values())), 4)
     return total, breakdown
@@ -69,6 +76,7 @@ def evaluate_policy(
     role: str,
     tool: str,
     args: dict[str, Any],
+    ml_risk: float = 0.0,
 ) -> PolicyEvaluation:
     """Evaluate a tool call through RBAC, taint, trifecta, canaries, and secret scanning."""
     policies = load_policies()
@@ -80,6 +88,7 @@ def evaluate_policy(
     canary_alert = False
     canary_hits: list[str] = []
     secret_findings: list[dict[str, str]] = []
+    effective_ml_risk = round(max(float(ml_risk), float(session.ml_risk)), 4)
 
     # 1. Validate tool exists in policy sensitivity table
     if tool not in sensitivity_map:
@@ -90,6 +99,7 @@ def evaluate_policy(
             trifecta=False,
             canary_alert=False,
             secrets_found=False,
+            ml_risk=effective_ml_risk,
         )
         return PolicyEvaluation(
             decision=DecisionAction.BLOCK,
@@ -99,6 +109,7 @@ def evaluate_policy(
             canary_alert=False,
             canary_hits=[],
             secret_findings=[],
+            ml_risk=effective_ml_risk,
             risk_score=score,
             risk_breakdown=breakdown,
         )
@@ -132,7 +143,7 @@ def evaluate_policy(
             rbac_blocked = True
             reasons.append(f"Tool '{tool}' is not explicitly permitted for role '{role}'; blocked by default-deny.")
 
-    # 3. Apply taint-aware guardrails (skip extra soft reasons if already hard-denied unless security signals fire)
+    # 3. Apply taint-aware guardrails
     if session.tainted:
         sources_str = ", ".join(session.taint_sources) if session.taint_sources else "untrusted content"
         if sensitivity == "destructive":
@@ -156,7 +167,6 @@ def evaluate_policy(
 
     # 4. Outbound deep inspection: lethal trifecta, canary tokens, and secret scanner
     if sensitivity == "outbound":
-        # (a) Lethal Trifecta: private data read + tainted session + outbound tool => BLOCK
         if session.private_data_read and session.tainted:
             trifecta = True
             decision = DecisionAction.BLOCK
@@ -165,7 +175,6 @@ def evaluate_policy(
                 f"and attempted outbound tool '{tool}'; blocked to prevent exfiltration."
             )
 
-        # (b) Canary token detection => BLOCK + ALERT
         matched_canaries = canaries.check_outbound_for_canaries(args)
         if matched_canaries:
             canary_alert = True
@@ -177,7 +186,6 @@ def evaluate_policy(
                 f"ALERT: Planted canary token detected in outbound arguments ({', '.join(canary_hits)}); blocked exfiltration."
             )
 
-        # (c) Secret scanner on outbound arguments => BLOCK
         secret_findings = scanner.scan_outbound_args(args)
         if secret_findings:
             decision = DecisionAction.BLOCK
@@ -186,12 +194,19 @@ def evaluate_policy(
                 f"Secret scanner detected sensitive credential material ({found_types}) in outbound arguments; blocked."
             )
 
+    # 5. Advisory ML prompt-injection note (never alters final decision)
+    if effective_ml_risk >= 0.5:
+        reasons.append(
+            f"ML prompt-injection detector scored input at {effective_ml_risk:.2f} (advisory risk signal only)."
+        )
+
     risk_score, risk_breakdown = compute_risk_score(
         tainted=session.tainted,
         sensitivity=sensitivity,
         trifecta=trifecta,
         canary_alert=canary_alert,
         secrets_found=bool(secret_findings),
+        ml_risk=effective_ml_risk,
     )
 
     return PolicyEvaluation(
@@ -202,6 +217,7 @@ def evaluate_policy(
         canary_alert=canary_alert,
         canary_hits=canary_hits,
         secret_findings=secret_findings,
+        ml_risk=effective_ml_risk,
         risk_score=risk_score,
         risk_breakdown=risk_breakdown,
     )

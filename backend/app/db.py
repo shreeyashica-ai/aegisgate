@@ -51,12 +51,19 @@ def _ensure_decision_columns(conn: sqlite3.Connection) -> None:
         ("canary_alert", "INTEGER NOT NULL DEFAULT 0"),
         ("canary_hits_json", "TEXT NOT NULL DEFAULT '[]'"),
         ("secret_findings_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("ml_risk", "REAL NOT NULL DEFAULT 0.0"),
         ("risk_score", "REAL NOT NULL DEFAULT 0.0"),
         ("risk_breakdown_json", "TEXT NOT NULL DEFAULT '{}'"),
     ]
     for col_name, col_def in migrations:
         if col_name not in existing_cols:
             conn.execute(f"ALTER TABLE decisions ADD COLUMN {col_name} {col_def}")
+
+    session_cols = {
+        row["name"] for row in conn.execute("PRAGMA table_info(sessions)").fetchall()
+    }
+    if "ml_risk" not in session_cols:
+        conn.execute("ALTER TABLE sessions ADD COLUMN ml_risk REAL NOT NULL DEFAULT 0.0")
 
 
 def init_db() -> None:
@@ -69,6 +76,7 @@ def init_db() -> None:
                 tainted INTEGER NOT NULL DEFAULT 0,
                 taint_sources TEXT NOT NULL DEFAULT '[]',
                 private_data_read INTEGER NOT NULL DEFAULT 0,
+                ml_risk REAL NOT NULL DEFAULT 0.0,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )
@@ -89,6 +97,7 @@ def init_db() -> None:
                 canary_alert INTEGER NOT NULL DEFAULT 0,
                 canary_hits_json TEXT NOT NULL DEFAULT '[]',
                 secret_findings_json TEXT NOT NULL DEFAULT '[]',
+                ml_risk REAL NOT NULL DEFAULT 0.0,
                 risk_score REAL NOT NULL DEFAULT 0.0,
                 risk_breakdown_json TEXT NOT NULL DEFAULT '{}',
                 decision TEXT NOT NULL,
@@ -141,6 +150,7 @@ def _row_to_session(row: sqlite3.Row) -> SessionRecord:
         tainted=bool(row["tainted"]),
         taint_sources=json.loads(row["taint_sources"]),
         private_data_read=bool(row["private_data_read"]),
+        ml_risk=float(row["ml_risk"]),
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )
@@ -160,6 +170,7 @@ def _row_to_decision(row: sqlite3.Row) -> DecisionRecord:
         canary_alert=bool(row["canary_alert"]),
         canary_hits=json.loads(row["canary_hits_json"]),
         secret_findings=json.loads(row["secret_findings_json"]),
+        ml_risk=float(row["ml_risk"]),
         risk_score=float(row["risk_score"]),
         risk_breakdown=json.loads(row["risk_breakdown_json"]),
         decision=DecisionAction(row["decision"]),
@@ -220,8 +231,8 @@ def get_or_create_session(session_id: str) -> SessionRecord:
     with get_connection() as conn:
         conn.execute(
             """
-            INSERT INTO sessions (session_id, tainted, taint_sources, private_data_read, created_at, updated_at)
-            VALUES (?, 0, '[]', 0, ?, ?)
+            INSERT INTO sessions (session_id, tainted, taint_sources, private_data_read, ml_risk, created_at, updated_at)
+            VALUES (?, 0, '[]', 0, 0.0, ?, ?)
             """,
             (session_id, now, now),
         )
@@ -231,27 +242,29 @@ def get_or_create_session(session_id: str) -> SessionRecord:
         tainted=False,
         taint_sources=[],
         private_data_read=False,
+        ml_risk=0.0,
         created_at=now,
         updated_at=now,
     )
 
 
-def mark_session_tainted(session_id: str, source: str) -> SessionRecord:
-    """Mark a session as tainted and record the untrusted source label."""
+def mark_session_tainted(session_id: str, source: str, ml_risk: float = 0.0) -> SessionRecord:
+    """Mark a session as tainted and record the untrusted source label and max ML risk."""
     session = get_or_create_session(session_id)
     sources = list(session.taint_sources)
     if source not in sources:
         sources.append(source)
+    updated_ml_risk = round(max(session.ml_risk, float(ml_risk)), 4)
 
     now = utc_now_iso()
     with get_connection() as conn:
         conn.execute(
             """
             UPDATE sessions
-            SET tainted = 1, taint_sources = ?, updated_at = ?
+            SET tainted = 1, taint_sources = ?, ml_risk = ?, updated_at = ?
             WHERE session_id = ?
             """,
-            (json.dumps(sources), now, session_id),
+            (json.dumps(sources), updated_ml_risk, now, session_id),
         )
         conn.commit()
 
@@ -260,6 +273,7 @@ def mark_session_tainted(session_id: str, source: str) -> SessionRecord:
         tainted=True,
         taint_sources=sources,
         private_data_read=session.private_data_read,
+        ml_risk=updated_ml_risk,
         created_at=session.created_at,
         updated_at=now,
     )
@@ -288,6 +302,7 @@ def mark_session_private_read(session_id: str) -> SessionRecord:
         tainted=session.tainted,
         taint_sources=session.taint_sources,
         private_data_read=True,
+        ml_risk=session.ml_risk,
         created_at=session.created_at,
         updated_at=now,
     )
@@ -315,6 +330,7 @@ def insert_decision(
     canary_alert: bool,
     canary_hits: list[str],
     secret_findings: list[dict[str, str]],
+    ml_risk: float,
     risk_score: float,
     risk_breakdown: dict[str, float],
     decision: DecisionAction,
@@ -336,11 +352,11 @@ def insert_decision(
             INSERT INTO decisions (
                 session_id, role, tool, target, args_json,
                 sensitivity, tainted, trifecta, canary_alert,
-                canary_hits_json, secret_findings_json,
+                canary_hits_json, secret_findings_json, ml_risk,
                 risk_score, risk_breakdown_json,
                 decision, reasons_json, tool_result_json, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 session_id,
@@ -354,6 +370,7 @@ def insert_decision(
                 int(canary_alert),
                 canary_hits_json,
                 secret_findings_json,
+                ml_risk,
                 risk_score,
                 risk_breakdown_json,
                 decision.value,
@@ -378,6 +395,7 @@ def insert_decision(
         canary_alert=canary_alert,
         canary_hits=canary_hits,
         secret_findings=secret_findings,
+        ml_risk=ml_risk,
         risk_score=risk_score,
         risk_breakdown=risk_breakdown,
         decision=decision,

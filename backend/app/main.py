@@ -7,7 +7,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse
 
-from app import audit, canaries, db, policy, taint, tools
+from app import audit, canaries, db, detector, policy, taint, tools
 from app.models import (
     AuditEntryRecord,
     AuditVerifyResponse,
@@ -34,7 +34,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="AegisGate Security Proxy",
     description="Taint-aware security proxy and policy enforcement gateway for AI agents.",
-    version="0.3.0",
+    version="0.4.0",
     lifespan=lifespan,
 )
 
@@ -70,13 +70,14 @@ def guard_ingest(payload: GuardIngestRequest) -> GuardIngestResponse:
         session_id=session.session_id,
         tainted=session.tainted,
         taint_sources=session.taint_sources,
+        ml_risk=session.ml_risk,
         message=f"Session '{session.session_id}' marked as tainted from source '{payload.source}'.",
     )
 
 
 @app.post("/guard/call", response_model=GuardCallResponse)
 def guard_call(payload: GuardCallRequest) -> GuardCallResponse:
-    """Evaluate a tool call through taint, RBAC, trifecta, canary, and secret checks."""
+    """Evaluate a tool call through taint, RBAC, trifecta, canary, secrets, and ML risk signal."""
     session = taint.ensure_session(payload.session_id)
     if payload.source_content is not None and payload.source_content.strip():
         session = taint.ingest_untrusted_content(
@@ -85,11 +86,13 @@ def guard_call(payload: GuardCallRequest) -> GuardCallResponse:
             content=payload.source_content,
         )
 
+    call_ml_risk = detector.score_call_inputs(payload.source_content, payload.args)
     evaluation = policy.evaluate_policy(
         session=session,
         role=payload.role,
         tool=payload.tool,
         args=payload.args,
+        ml_risk=call_ml_risk,
     )
 
     tool_result = None
@@ -111,6 +114,7 @@ def guard_call(payload: GuardCallRequest) -> GuardCallResponse:
         canary_alert=evaluation.canary_alert,
         canary_hits=evaluation.canary_hits,
         secret_findings=evaluation.secret_findings,
+        ml_risk=evaluation.ml_risk,
         risk_score=evaluation.risk_score,
         risk_breakdown=evaluation.risk_breakdown,
         decision=evaluation.decision,
@@ -118,7 +122,6 @@ def guard_call(payload: GuardCallRequest) -> GuardCallResponse:
         tool_result=tool_result,
     )
 
-    # Record tamper-evident hash-chained audit entry for every decision
     audit.append_audit_entry(
         decision_id=record.id,
         timestamp=record.created_at,
@@ -145,6 +148,7 @@ def guard_call(payload: GuardCallRequest) -> GuardCallResponse:
         canary_alert=record.canary_alert,
         canary_hits=record.canary_hits,
         secret_findings=record.secret_findings,
+        ml_risk=record.ml_risk,
         risk_score=record.risk_score,
         risk_breakdown=record.risk_breakdown,
         decision=record.decision,
